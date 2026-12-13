@@ -7,6 +7,16 @@ description: "Kingfisher release history: new features, rules, bug fixes, and im
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Outlook messages (`.msg`) are opened like other archives. Their UTF-16 subject, body, headers
+  and recipients, which a raw byte scan cannot match, are decoded and scanned, other binary
+  properties (HTML body, compressed RTF) are scanned as they are, and each attachment is
+  scanned under its own file name and expanded in turn (zip, pdf, office documents). A `.msg`
+  that is not an OLE compound file is scanned as raw bytes.
+
 ## [v2.22.0]
 
 ### Changed
