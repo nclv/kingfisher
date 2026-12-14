@@ -397,7 +397,26 @@ async fn confluence_get(
             loc
         );
     }
-    bail!("Confluence API request failed with status {}: {}", status, body);
+    Err(ConfluenceHttpError { status, body }.into())
+}
+
+/// A non-success answer of the Confluence API, typed so callers can react to one status.
+#[derive(Debug)]
+struct ConfluenceHttpError {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl std::fmt::Display for ConfluenceHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Confluence API request failed with status {}: {}", self.status, self.body)
+    }
+}
+
+impl std::error::Error for ConfluenceHttpError {}
+
+fn http_status(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
+    error.chain().find_map(|cause| cause.downcast_ref::<ConfluenceHttpError>()).map(|e| e.status)
 }
 
 pub async fn search_pages(
@@ -492,7 +511,9 @@ fn versions_next_url(first: &Url, next: &str) -> Option<Url> {
         return None;
     }
     // Without the body format the versions come back without their content.
-    if !url.query_pairs().any(|(key, _)| key == "body-format") {
+    if first.query_pairs().any(|(key, _)| key == "body-format")
+        && !url.query_pairs().any(|(key, _)| key == "body-format")
+    {
         url.query_pairs_mut().append_pair("body-format", "storage");
     }
     Some(url)
@@ -530,39 +551,32 @@ async fn fetch_page_versions(
     collection: &str,
     page_id: &str,
 ) -> Result<Vec<ConfluencePageVersion>> {
-    let mut first = site_url.clone();
-    first
-        .path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("Confluence URL cannot be used as an API base"))?
-        .pop_if_empty()
-        .extend(["api", "v2", collection, page_id, "versions"]);
-    first
-        .query_pairs_mut()
-        .append_pair("body-format", "storage")
-        .append_pair("limit", &CONFLUENCE_PAGE_SIZE.to_string());
-
-    let mut entries = Vec::new();
-    let mut visited = HashSet::new();
-    let mut empty = EmptyPages::default();
-    let mut next_url = Some(first.clone());
-    while let Some(url) = next_url.take() {
-        anyhow::ensure!(
-            visited.insert(url.as_str().to_owned()),
-            "Confluence API repeated a pagination link"
-        );
-        let resp = confluence_get(client, auth, url).await.with_context(|| {
-            format!(
-                "Failed to fetch the versions of content {page_id}; --include-versions uses the Confluence Cloud v2 API"
-            )
-        })?;
-        let body: ConfluenceVersionsResponse =
-            resp.json().await.context("Failed to parse Confluence versions response")?;
-        let keep_going = empty.keep_going(body.results.is_empty());
-        entries.extend(body.results);
-        if keep_going {
-            next_url = body.links.next.as_deref().and_then(|next| versions_next_url(&first, next));
+    let entries = match list_versions(client, auth, site_url, collection, page_id, true).await {
+        // Confluence converts the body of every version for the list and answers 400 when one
+        // stored body cannot be converted. Each version can still be read on its own.
+        Err(error) if http_status(&error) == Some(reqwest::StatusCode::BAD_REQUEST) => {
+            tracing::debug!(
+                "The versions list of Confluence content {page_id} failed ({error:#}); \
+                 reading each version on its own"
+            );
+            let mut entries =
+                list_versions(client, auth, site_url, collection, page_id, false).await?;
+            let current = entries.iter().map(|entry| entry.number).max();
+            for entry in entries.iter_mut().filter(|entry| Some(entry.number) != current) {
+                match fetch_version_body(client, auth, site_url, collection, page_id, entry.number)
+                    .await
+                {
+                    Ok(page) => entry.page = Some(page),
+                    Err(error) => warn!(
+                        "Skipping the body of version {} of Confluence content {page_id}: {error:#}",
+                        entry.number
+                    ),
+                }
+            }
+            entries
         }
-    }
+        result => result?,
+    };
 
     let current = entries.iter().map(|entry| entry.number).max();
     Ok(entries
@@ -587,6 +601,75 @@ async fn fetch_page_versions(
             })
         })
         .collect())
+}
+
+/// The versions of content, with their bodies when `with_body`.
+async fn list_versions(
+    client: &Client,
+    auth: &ConfluenceAuth,
+    site_url: &Url,
+    collection: &str,
+    page_id: &str,
+    with_body: bool,
+) -> Result<Vec<ConfluenceVersionEntry>> {
+    let mut first = site_url.clone();
+    first
+        .path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Confluence URL cannot be used as an API base"))?
+        .pop_if_empty()
+        .extend(["api", "v2", collection, page_id, "versions"]);
+    {
+        let mut query = first.query_pairs_mut();
+        if with_body {
+            query.append_pair("body-format", "storage");
+        }
+        query.append_pair("limit", &CONFLUENCE_PAGE_SIZE.to_string());
+    }
+
+    let mut entries = Vec::new();
+    let mut visited = HashSet::new();
+    let mut empty = EmptyPages::default();
+    let mut next_url = Some(first.clone());
+    while let Some(url) = next_url.take() {
+        anyhow::ensure!(
+            visited.insert(url.as_str().to_owned()),
+            "Confluence API repeated a pagination link"
+        );
+        let resp = confluence_get(client, auth, url).await.with_context(|| {
+            format!(
+                "Failed to fetch the versions of content {page_id}; --include-versions uses the Confluence Cloud v2 API"
+            )
+        })?;
+        let body: ConfluenceVersionsResponse =
+            resp.json().await.context("Failed to parse Confluence versions response")?;
+        let keep_going = empty.keep_going(body.results.is_empty());
+        entries.extend(body.results);
+        if keep_going {
+            next_url = body.links.next.as_deref().and_then(|next| versions_next_url(&first, next));
+        }
+    }
+    Ok(entries)
+}
+
+/// The title and body of one earlier version, read on its own.
+async fn fetch_version_body(
+    client: &Client,
+    auth: &ConfluenceAuth,
+    site_url: &Url,
+    collection: &str,
+    id: &str,
+    number: u64,
+) -> Result<ConfluenceVersionPage> {
+    let mut url = site_url.clone();
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Confluence URL cannot be used as an API base"))?
+        .pop_if_empty()
+        .extend(["api", "v2", collection, id]);
+    url.query_pairs_mut()
+        .append_pair("version", &number.to_string())
+        .append_pair("body-format", "storage");
+    let resp = confluence_get(client, auth, url).await?;
+    resp.json().await.context("Failed to parse Confluence version response")
 }
 
 /// Re-anchors a listing `next` link onto our own URL so it cannot redirect requests elsewhere.
@@ -1205,6 +1288,13 @@ async fn download_attachments(
     let mut downloads = stream::iter(targets)
         .map(|target| async move {
             let AttachmentTarget { index, id, title, url, size, link } = target;
+            // An upload that stored nothing has no media file; Confluence answers 400 for it.
+            if size == Some(0) {
+                tracing::debug!(
+                    "Not downloading Confluence attachment {title:?} ({id}): it is empty"
+                );
+                return anyhow::Ok(None);
+            }
             if let (Some(limit), Some(size)) = (limit, size)
                 && size > limit
             {
@@ -1480,9 +1570,34 @@ pub async fn download_pages_to_dir(
             // `buffered` keeps the output order stable while the requests overlap.
             let mut fetches = stream::iter(version_targets)
                 .map(|target| async move {
-                    let versions =
-                        fetch_page_versions(client, auth, site_url, target.collection, &target.id)
-                            .await?;
+                    let versions = match fetch_page_versions(
+                        client,
+                        auth,
+                        site_url,
+                        target.collection,
+                        &target.id,
+                    )
+                    .await
+                    {
+                        Ok(versions) => versions,
+                        // One history that cannot be read must not end the scan of a space.
+                        Err(error)
+                            if matches!(
+                                http_status(&error),
+                                Some(
+                                    reqwest::StatusCode::BAD_REQUEST
+                                        | reqwest::StatusCode::FORBIDDEN
+                                )
+                            ) =>
+                        {
+                            warn!(
+                                "Skipping the versions of Confluence content {}: {error:#}",
+                                target.id
+                            );
+                            Vec::new()
+                        }
+                        Err(error) => return Err(error),
+                    };
                     anyhow::Ok((target, versions))
                 })
                 .buffered(VERSION_FETCH_CONCURRENCY);
@@ -2267,6 +2382,115 @@ mod tests {
         assert!(error.to_string().contains("--include-versions uses the Confluence Cloud v2 API"));
     }
 
+    async fn mount_failing_versions_list(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pages/42/versions"))
+            .and(query_param("body-format", "storage"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_string("Unexpected close tag </cite>; expected </strong>"),
+            )
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_bodyless_versions_list(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pages/42/versions"))
+            .and(query_param_is_missing("body-format"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [
+                    {"number": 3, "createdAt": "2026-01-03T00:00:00.000Z"},
+                    {"number": 2, "createdAt": "2026-01-02T00:00:00.000Z", "message": "note two"},
+                    {"number": 1, "createdAt": "2026-01-01T00:00:00.000Z"}
+                ],
+                "_links": {}
+            })))
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_single_version(server: &MockServer, number: &str, status: u16, body: &str) {
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pages/42"))
+            .and(query_param("version", number))
+            .and(query_param("body-format", "storage"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "id": "42",
+                "title": "Runbook",
+                "body": {"storage": {"value": body}}
+            })))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_400_on_the_versions_list_falls_back_to_one_request_per_version() {
+        let server = MockServer::start().await;
+        mount_search(&server, "").await;
+        mount_failing_versions_list(&server).await;
+        mount_bodyless_versions_list(&server).await;
+        mount_single_version(&server, "2", 200, "removed-secret").await;
+        mount_single_version(&server, "1", 200, "first-body").await;
+        // The current version is not requested: the search already returned it.
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pages/42"))
+            .and(query_param("version", "3"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+
+        let paths = download_with_versions(&server.uri(), dir.path(), true).await.unwrap();
+
+        let names: Vec<_> = paths
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["0-42.json", "0-42.v2.json", "0-42.v2.txt", "0-42.v1.json", "0-42.v1.txt"]
+        );
+        let old = std::fs::read_to_string(&paths[1].0).unwrap();
+        assert!(old.contains("removed-secret"));
+        assert!(old.contains("note two"));
+    }
+
+    #[tokio::test]
+    async fn a_version_that_cannot_be_read_alone_does_not_hide_the_others() {
+        let server = MockServer::start().await;
+        mount_search(&server, "").await;
+        mount_failing_versions_list(&server).await;
+        mount_bodyless_versions_list(&server).await;
+        mount_single_version(&server, "2", 400, "").await;
+        mount_single_version(&server, "1", 200, "first-body").await;
+        let dir = tempfile::tempdir().unwrap();
+
+        let paths = download_with_versions(&server.uri(), dir.path(), true).await.unwrap();
+
+        let v1 = paths.iter().find(|(p, _)| p.ends_with("0-42.v1.json")).unwrap();
+        assert!(std::fs::read_to_string(&v1.0).unwrap().contains("first-body"));
+        let v2 = paths.iter().find(|(p, _)| p.ends_with("0-42.v2.json")).unwrap();
+        assert!(!std::fs::read_to_string(&v2.0).unwrap().contains("removed"));
+    }
+
+    #[tokio::test]
+    async fn a_history_that_cannot_be_listed_at_all_does_not_end_the_scan() {
+        let server = MockServer::start().await;
+        mount_search(&server, "").await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pages/42/versions"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+
+        let paths = download_with_versions(&server.uri(), dir.path(), true).await.unwrap();
+
+        assert_eq!(paths.len(), 1);
+    }
+
     #[test]
     fn versions_next_url_stays_on_our_host_and_requires_a_cursor() {
         let first = Url::parse(
@@ -2286,6 +2510,19 @@ mod tests {
         assert!(
             super::versions_next_url(&first, "/wiki/api/v2/pages/42/versions?limit=100").is_none()
         );
+    }
+
+    #[test]
+    fn a_listing_without_bodies_keeps_its_next_link_without_bodies() {
+        let first =
+            Url::parse("https://example.atlassian.net/wiki/api/v2/pages/42/versions?limit=100")
+                .unwrap();
+
+        let next =
+            super::versions_next_url(&first, "/wiki/api/v2/pages/42/versions?limit=100&cursor=abc")
+                .unwrap();
+
+        assert!(!next.query_pairs().any(|(k, _)| k == "body-format"));
     }
 
     #[tokio::test]
@@ -3224,6 +3461,23 @@ mod tests {
 
         let paths =
             download_attachments_with(&server.uri(), dir.path(), true, Some(5)).await.unwrap();
+
+        assert_eq!(paths.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_attachments_are_skipped_without_a_request() {
+        let server = MockServer::start().await;
+        mount_attachment_search(&server, DOWNLOAD, Some(0)).await;
+        Mock::given(method("GET"))
+            .and(path(DOWNLOAD))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+
+        let paths = download_attachments_with(&server.uri(), dir.path(), true, None).await.unwrap();
 
         assert_eq!(paths.len(), 1);
     }

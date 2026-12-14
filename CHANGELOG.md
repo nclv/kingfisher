@@ -109,6 +109,10 @@ All notable changes to this project will be documented in this file.
 - Confluence and Jira attachments whose extension is on the skip list (`--skip-file-extension`
   or `filters.skip_file_extensions`) are no longer downloaded, instead of being downloaded and
   then ignored at scan time.
+- `--include-versions` no longer ends a scan when Confluence answers 400 for the versions list
+  of one page, which happens when a stored version cannot be converted. Each version is then
+  read on its own, and a history that still cannot be read (400 or 403) is skipped with a
+  warning. Empty attachments (size 0), which have no file to download, are skipped quietly.
 
 ## [v2.22.0]
 
