@@ -1214,6 +1214,10 @@ best-effort limits and may skip/truncate content. Strict counterparts
 `extract_sqlite_contents_with_budget` and
 `extract_pyc_strings_from_bytes_with_budget` enforce output budgets while
 extracting and propagate `ExtractionLimitExceeded` without partial text.
+`extraction::hprof::extract_hprof_file` and `extract_hprof` parse Java heap dumps
+(never executing them) into `hprof-credentials.txt` and `hprof-strings.txt` text
+blobs, with the same `ResourceLimits` and `ScanControl` arguments; a dump past the
+object caps fails with `ExtractionLimitExceeded::HeapObjects`.
 SQLite uses read-only/defensive connections, disables trusted schema expressions,
 bounds native SQLite allocations and checks controls through a VM progress hook.
 Lock waits remain bounded even when content-size limits are disabled.
