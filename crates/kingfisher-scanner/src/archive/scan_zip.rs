@@ -12,13 +12,15 @@ use super::{
     decompress::{
         MAX_INMEM_ZIP_ARCHIVE_BYTES, MAX_INMEM_ZIP_DECOMPRESSED_BYTES, is_safe_extract_path,
     },
+    has_parsed_binary_magic,
     limits::ResourceLimits,
 };
 
-/// A Java heap dump member is read up to this size even when it exceeds the aggregate budget,
-/// and the dumps of one archive share the second limit. They spill to a temporary file.
-const MAX_HPROF_MEMBER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const MAX_HPROF_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// A member that is a parsed binary format (heap dump, event log) is read up to this size even
+/// when it exceeds the aggregate budget, and those of one archive share the second limit. They
+/// spill to a temporary file.
+const MAX_PARSED_MEMBER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PARSED_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Read until `buffer` is full or the reader ends; returns the bytes read.
 fn peek(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
@@ -67,7 +69,7 @@ pub(crate) fn scan_zip_with_budget<R: Read + Seek + Send + 'static>(
 
     let mut index = 0;
     let mut total = 0u64;
-    let mut hprof_total = 0u64;
+    let mut parsed_total = 0u64;
     let mut members = std::iter::from_fn(move || {
         while index < zip.len() && !resources.reached(total, max_decompressed_bytes) {
             let i = index;
@@ -104,10 +106,10 @@ pub(crate) fn scan_zip_with_budget<R: Read + Seek + Send + 'static>(
                     continue;
                 }
             };
-            let hprof_room = MAX_HPROF_TOTAL_BYTES.saturating_sub(hprof_total);
-            let is_hprof = &prefix[..peeked] == HPROF_MAGIC && hprof_room > 0;
-            let limit = if is_hprof {
-                resources.limit(MAX_HPROF_MEMBER_BYTES.min(hprof_room)).unwrap_or(u64::MAX)
+            let parsed_room = MAX_PARSED_TOTAL_BYTES.saturating_sub(parsed_total);
+            let is_parsed = has_parsed_binary_magic(&prefix[..peeked]) && parsed_room > 0;
+            let limit = if is_parsed {
+                resources.limit(MAX_PARSED_MEMBER_BYTES.min(parsed_room)).unwrap_or(u64::MAX)
             } else {
                 remaining
             };
@@ -117,10 +119,10 @@ pub(crate) fn scan_zip_with_budget<R: Read + Seek + Send + 'static>(
                 .and_then(|count| output.finish().map(|data| (count, data)));
             match decoded {
                 Ok((count, data)) => {
-                    // A heap dump is parsed rather than scanned as text and must not use up the
-                    // budget of the members that follow it.
-                    if is_hprof {
-                        hprof_total = hprof_total.saturating_add(count);
+                    // A parsed format is not scanned as text and must not use up the budget of
+                    // the members that follow it.
+                    if is_parsed {
+                        parsed_total = parsed_total.saturating_add(count);
                     } else {
                         total = total.saturating_add(count);
                     }
@@ -252,7 +254,7 @@ mod tests {
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     use super::*;
-    use crate::archive::ScanArchiveData;
+    use crate::archive::{EVTX_MAGIC, ScanArchiveData};
 
     fn zip_with_entries(entries: &[(&str, &[u8])]) -> Result<File> {
         let mut zip = ZipWriter::new(tempfile::tempfile()?);
@@ -300,13 +302,17 @@ mod tests {
     }
 
     #[test]
-    fn a_heap_dump_member_is_read_in_full_and_spares_the_budget_of_the_next_member() -> Result<()> {
+    fn a_parsed_binary_member_is_read_in_full_and_spares_the_budget_of_the_next_member()
+    -> Result<()> {
         let mut dump = HPROF_MAGIC.to_vec();
         dump.extend(vec![b'x'; 100]);
+        let mut log = EVTX_MAGIC.to_vec();
+        log.extend(vec![b'z'; 100]);
         let mut not_a_dump = b"JAVA PROFILE 2.0".to_vec();
         not_a_dump.extend(vec![b'y'; 100]);
         let file = zip_with_entries(&[
             ("dump.hprof", dump.as_slice()),
+            ("events.evtx", log.as_slice()),
             ("after.txt", b"after"),
             ("other.bin", not_a_dump.as_slice()),
         ])?;
@@ -331,9 +337,10 @@ mod tests {
             .collect();
 
         assert_eq!(members[0], ("dumps.zip!dump.hprof".to_owned(), dump));
-        assert_eq!(members[1], ("dumps.zip!after.txt".to_owned(), b"after".to_vec()));
+        assert_eq!(members[1], ("dumps.zip!events.evtx".to_owned(), log));
+        assert_eq!(members[2], ("dumps.zip!after.txt".to_owned(), b"after".to_vec()));
         // Anything else still stops at the aggregate budget.
-        assert_eq!(members[2].1.len(), 10);
+        assert_eq!(members[3].1.len(), 10);
         Ok(())
     }
 

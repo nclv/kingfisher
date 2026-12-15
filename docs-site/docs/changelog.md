@@ -28,6 +28,12 @@ All notable changes to this project will be documented in this file.
   itself, or the file when it is scanned directly. `KF_HPROF_FIELD_PATTERN` replaces the
   field-name regular expression. A dump in a `tar` archive is parsed only within the tar limits,
   and one in a single `.gz` file is scanned as raw bytes.
+- Windows event logs (evtx, recognised by their header, whatever the file is called) are scanned
+  for the UTF-16LE text they hold. Event data is UTF-16 inside binary XML and a string can start
+  at any byte offset, so a scan of the raw bytes sees none of it, and decoding the file from one
+  offset sees only the aligned part. Every run of UTF-16LE characters is scanned as a line of
+  text, and the raw bytes stay scanned. Records are not decoded, so a value is not tied to its
+  XML field name. A log inside a zip is read in full, up to 2 GiB, like a heap dump.
 
 - `kingfisher scan confluence --include-versions` also scans the earlier versions of each
   page, blog post or comment (Confluence Cloud), so secrets removed from them are still found.

@@ -17,15 +17,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use bstr::{BString, ByteSlice};
 use gix::{Repository as GixRepo, diff::tree::recorder::Change, object::tree::EntryKind};
 use kingfisher_scanner::archive::{
-    ScanArchive, ScanArchiveData, ScanArchiveMember,
+    EVTX_MAGIC, ScanArchive, ScanArchiveData, ScanArchiveMember,
     scan_tar::{scan_tar, scan_tar_bytes},
     scan_zip::scan_zip,
 };
-use kingfisher_scanner::extraction::hprof;
 use kingfisher_scanner::extraction::pdf::{
     extract_pdf_text_from_bytes_with_budget, extract_pdf_text_from_bytes_with_control,
     extract_pdf_text_from_bytes_with_limits, extract_pdf_text_with_limits, has_pdf_magic,
 };
+use kingfisher_scanner::extraction::{evtx, hprof};
 use rayon::{
     iter::plumbing::Folder,
     prelude::{ParallelIterator, *},
@@ -870,7 +870,7 @@ fn file_looks_like_pdf(path: &Path) -> bool {
         && has_pdf_magic(&header)
 }
 
-fn read_prefix<'a>(reader: &mut impl Read, header: &'a mut [u8; 5]) -> &'a [u8] {
+fn read_prefix<'a>(reader: &mut impl Read, header: &'a mut [u8; 8]) -> &'a [u8] {
     let mut len = 0;
     while len < header.len() {
         match reader.read(&mut header[len..]) {
@@ -986,7 +986,7 @@ impl FileResult {
         };
 
         // Check magic on raw bytes before Blob normalizes text encodings.
-        let mut header = [0; 5];
+        let mut header = [0; 8];
         let prefix = if !extraction_enabled {
             &[]
         } else if let Some(bytes) = &buffered {
@@ -1047,13 +1047,11 @@ impl FileResult {
             };
         }
 
-        if extraction_enabled && prefix == b"JAVA " {
-            let entries = hprof_entries(
-                |pattern| hprof::extract_hprof_file(&file, pattern, resources, &Default::default()),
-                &self.path.display(),
-            );
+        if extraction_enabled && let Some(format) = ParsedFormat::of(prefix) {
+            let entries =
+                parsed_entries(format, ParsedSource::File(&file), resources, &self.path.display());
             if let Some(entries) = entries {
-                // The credential lines and UTF-16 strings add to the raw bytes, which stay scanned.
+                // The extracted text adds to the raw bytes, which stay scanned.
                 let origin = OriginSet::new(Origin::from_file(self.path.clone()), vec![]);
                 let mut items = vec![(
                     origin,
@@ -1330,25 +1328,75 @@ fn hprof_field_pattern() -> &'static regex::Regex {
         .unwrap_or_else(hprof::default_field_pattern)
 }
 
-/// The credential lines and UTF-16 strings of a Java heap dump, or `None` when the bytes are
-/// not one or nothing could be extracted. Raw bytes are scanned in every case; a dump whose
-/// object graph exceeds a limit is reported, since `--no-limits` would read it.
-fn hprof_entries(
-    extract: impl FnOnce(&regex::Regex) -> Result<Vec<(String, Vec<u8>)>>,
+/// A binary format that is parsed for text, which is scanned in addition to the raw bytes.
+#[derive(Clone, Copy)]
+enum ParsedFormat {
+    Hprof,
+    Evtx,
+}
+
+impl ParsedFormat {
+    fn of(prefix: &[u8]) -> Option<Self> {
+        // The heap dump parser checks the rest of its header.
+        if prefix.starts_with(b"JAVA ") {
+            Some(Self::Hprof)
+        } else if prefix.starts_with(EVTX_MAGIC) {
+            Some(Self::Evtx)
+        } else {
+            None
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hprof => "Heap dump",
+            Self::Evtx => "Event log",
+        }
+    }
+}
+
+enum ParsedSource<'a> {
+    Bytes(&'a [u8]),
+    File(&'a File),
+}
+
+/// The extracted `(name, text)` pairs, or `None` when the bytes are not that format or nothing
+/// could be extracted. Raw bytes are scanned in every case; an input that exceeds a limit is
+/// reported, since `--no-limits` would read it.
+fn parsed_entries(
+    format: ParsedFormat,
+    source: ParsedSource<'_>,
+    resources: ResourceLimits,
     name: &dyn std::fmt::Display,
 ) -> Option<Vec<(String, Vec<u8>)>> {
-    match extract(hprof_field_pattern()) {
+    let control = Default::default();
+    let result = match (format, source) {
+        (ParsedFormat::Hprof, ParsedSource::Bytes(bytes)) => {
+            hprof::extract_hprof(bytes, hprof_field_pattern(), resources, &control)
+        }
+        (ParsedFormat::Hprof, ParsedSource::File(file)) => {
+            hprof::extract_hprof_file(file, hprof_field_pattern(), resources, &control)
+        }
+        (ParsedFormat::Evtx, ParsedSource::Bytes(bytes)) => {
+            evtx::extract_evtx(bytes, resources, &control)
+        }
+        (ParsedFormat::Evtx, ParsedSource::File(file)) => {
+            evtx::extract_evtx_file(file, resources, &control)
+        }
+    };
+    let label = format.label();
+    match result {
         Ok(entries) if !entries.is_empty() => Some(entries),
         Ok(_) => None,
         Err(error) if error.is::<kingfisher_scanner::extraction::ExtractionLimitExceeded>() => {
             tracing::warn!(
-                "Heap dump {name} exceeds an extraction limit, only its raw bytes are scanned \
+                "{label} {name} exceeds an extraction limit, only its raw bytes are scanned \
                  (--no-limits lifts the limits): {error:#}"
             );
             None
         }
         Err(error) => {
-            debug!("Heap dump {name} was not extracted: {error:#}");
+            debug!("{label} {name} was not extracted: {error:#}");
             None
         }
     }
@@ -1457,25 +1505,21 @@ fn streamed_archive_blobs(
 
     Box::new(entries.flat_map(
         move |ScanArchiveMember { name, mut data }| -> StreamedArchiveBlobs {
-            let mut header = [0; 5];
+            let mut header = [0; 8];
             let prefix = match &mut data {
                 ScanArchiveData::Bytes(bytes) => read_prefix(&mut bytes.as_slice(), &mut header),
                 ScanArchiveData::Mapped(mapped) => read_prefix(&mut &mapped[..], &mut header),
                 ScanArchiveData::File(file) => read_prefix(file, &mut header),
             };
-            if prefix == b"JAVA "
-                && let Some(entries) = hprof_entries(
-                    |pattern| match &data {
-                        ScanArchiveData::Bytes(bytes) => {
-                            hprof::extract_hprof(bytes, pattern, resources, &Default::default())
-                        }
-                        ScanArchiveData::Mapped(mapped) => {
-                            hprof::extract_hprof(mapped, pattern, resources, &Default::default())
-                        }
-                        ScanArchiveData::File(file) => {
-                            hprof::extract_hprof_file(file, pattern, resources, &Default::default())
-                        }
+            if let Some(format) = ParsedFormat::of(prefix)
+                && let Some(entries) = parsed_entries(
+                    format,
+                    match &data {
+                        ScanArchiveData::Bytes(bytes) => ParsedSource::Bytes(bytes),
+                        ScanArchiveData::Mapped(mapped) => ParsedSource::Bytes(mapped),
+                        ScanArchiveData::File(file) => ParsedSource::File(file),
                     },
+                    resources,
                     &name,
                 )
             {
@@ -4635,7 +4679,16 @@ mod tests {
     fn raw_file_scan_preserves_the_probed_prefix() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.path().join("ordinary.txt");
-        for data in [&b""[..], b"a", b"abcd", b"abcde", b"prefix followed by content"] {
+        for data in [
+            &b""[..],
+            b"a",
+            b"abcd",
+            b"abcde",
+            b"abcdefg",
+            b"abcdefgh",
+            b"abcdefghi",
+            b"prefix followed by content",
+        ] {
             fs::write(&path, data)?;
             let blobs = collect_file_bytes(FileResult {
                 path: path.clone(),

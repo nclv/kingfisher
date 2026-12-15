@@ -17,6 +17,14 @@ use std::{
 /// as text, and its useful content lies anywhere in it.
 pub const HPROF_MAGIC: &[u8] = b"JAVA PROFILE 1.0.";
 
+/// First bytes of a Windows event log (evtx), which is parsed like a heap dump.
+pub const EVTX_MAGIC: &[u8] = b"ElfFile\0";
+
+/// True when `prefix` starts a binary format that is parsed rather than scanned as text.
+pub fn has_parsed_binary_magic(prefix: &[u8]) -> bool {
+    prefix.starts_with(HPROF_MAGIC) || prefix.starts_with(EVTX_MAGIC)
+}
+
 /// Storage passed from a scan extractor to the matcher.
 #[doc(hidden)]
 pub enum ScanArchiveData {

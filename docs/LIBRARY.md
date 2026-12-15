@@ -1218,6 +1218,8 @@ extracting and propagate `ExtractionLimitExceeded` without partial text.
 (never executing them) into `hprof-credentials.txt` and `hprof-strings.txt` text
 blobs, with the same `ResourceLimits` and `ScanControl` arguments; a dump past the
 object caps fails with `ExtractionLimitExceeded::HeapObjects`.
+`extraction::evtx::extract_evtx_file` and `extract_evtx` return the UTF-16LE strings
+of a Windows event log as `evtx-strings.txt`.
 SQLite uses read-only/defensive connections, disables trusted schema expressions,
 bounds native SQLite allocations and checks controls through a VM progress hook.
 Lock waits remain bounded even when content-size limits are disabled.

@@ -601,7 +601,9 @@ counterparts enforce output budgets and controls during extraction, propagating
 and `extract_hprof` parse Java heap dumps (never executing them) into
 `hprof-credentials.txt` and `hprof-strings.txt` text blobs, with the same
 `ResourceLimits` and `ScanControl` arguments; a dump past the object caps fails
-with `ExtractionLimitExceeded::HeapObjects`. Extraction is explicit and
+with `ExtractionLimitExceeded::HeapObjects`. `extraction::evtx::extract_evtx_file`
+and `extract_evtx` return the UTF-16LE strings of a Windows event log as
+`evtx-strings.txt`. Extraction is explicit and
 separate from scanning; findings refer to extracted content. The Python
 `expand_content()` adapter stages a separate copy and adds per-input budgets and
 cooperative controls. Choose a protected `temp_dir` parent on every platform.

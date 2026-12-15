@@ -389,6 +389,7 @@ always confirm the target and operational impact before containment.
 - **PDF Text Scanning**: Extracts page text from PDFs, including Git history and archive members, with decompression/output limits; no OCR or password-protected PDF support
 - **Python Bytecode (.pyc) Scanning**: Extracts and scans string constants from compiled Python (`.pyc`, `.pyo`) files
 - **Java Heap Dump (HPROF) Scanning**: Follows credential-named fields (`password`, `secret`, `token`, ...) of the object graph, which no text near the value reveals, and scans the UTF-16 strings of the dump; also inside a zip (see [Advanced](docs/ADVANCED.md))
+- **Windows Event Log (evtx) Scanning**: Scans every UTF-16LE string of the log at any byte offset, which a raw scan cannot read; also inside a zip (see [Advanced](docs/ADVANCED.md))
 - **Baseline management**: generate and track baselines to suppress known secrets ([docs/BASELINE.md](docs/BASELINE.md))
 - **Checksum-aware custom detection**: Kingfisher custom rules can verify token checksums offline before validation ([checksum intelligence](docs/RULES.md#checksum-intelligence))
 - **Report Viewer (local + hosted)**: Visualize and triage Kingfisher, **SARIF, Gitleaks, and TruffleHog** output locally with `kingfisher view ./report.json` or online with the [hosted viewer](https://mongodb.github.io/kingfisher/viewer/). Multiple files, directories, and imported third-party reports are merged and deduplicated. See [docs/USAGE.md](docs/USAGE.md#report-viewer-local-and-hosted).

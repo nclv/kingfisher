@@ -1024,6 +1024,15 @@ raw bytes, which still respect `--no-binary`. Empty/image-only PDFs also fall ba
 No partial page set is returned after an extraction error.
 Individual undecodable streams are skipped without discarding other readable
 streams/pages; decompression memory-limit errors still fail extraction.
+There is no OCR, rendering, action execution, embedded-file extraction, annotation extraction, or
+Form XObject text extraction. This is best-effort text coverage, not a full PDF audit.
+
+The shared Rust and Python extractors accept cooperative controls. Git blobs and
+their archive members pass the CLI repository deadline through PDF extraction;
+controls run before/after parsing and between pages. Ordinary files and their
+archives have no repository deadline. Individual parser calls cannot be preempted,
+and byte caps are not a process-memory limit. Use a job/process timeout when a
+hard wall-clock limit is required. See [SDK PDF extraction](PYPI.md#extract-pdf-page-text).
 
 ### Java heap dumps (HPROF)
 
@@ -1065,15 +1074,31 @@ or a compact string stored as UTF-16). The raw bytes stay scanned as well.
 - **Not covered**: a dump inside a `tar` archive is parsed only within the tar limits (256 MiB
   for the whole archive), and one inside a single `.gz` file is scanned as raw bytes; those
   paths cap each member and stream separately.
-There is no OCR, rendering, action execution, embedded-file extraction, annotation extraction, or
-Form XObject text extraction. This is best-effort text coverage, not a full PDF audit.
 
-The shared Rust and Python extractors accept cooperative controls. Git blobs and
-their archive members pass the CLI repository deadline through PDF extraction;
-controls run before/after parsing and between pages. Ordinary files and their
-archives have no repository deadline. Individual parser calls cannot be preempted,
-and byte caps are not a process-memory limit. Use a job/process timeout when a
-hard wall-clock limit is required. See [SDK PDF extraction](PYPI.md#extract-pdf-page-text).
+### Windows event logs (evtx)
+
+A file whose first bytes are `ElfFile` and a NUL is a Windows event log, whatever its name. Event
+data is stored as UTF-16LE inside binary XML, and a string can start at any byte offset, so a raw
+scan sees nothing and decoding the file from one offset sees only the strings that happen to be
+aligned. The extractor writes every run of UTF-16LE characters (printable ASCII and Latin-1, tab
+and line breaks; at least 6 characters) of the log, one distinct string per line, as
+`evtx-strings.txt`, which the keyword and token rules match as ordinary text. Findings point at
+`<file>/evtx-strings.txt`, or `<archive>!<member>!evtx-strings.txt` inside an archive. The raw
+bytes stay scanned as well.
+
+- **Not parsed**: the records are not decoded, so a value is not tied to the name of its XML field
+  (`Password`, `CommandLine`), only to the text around it in the log line. Characters outside
+  ASCII and Latin-1 (for example Cyrillic or CJK) end a run. The length that binary XML stores
+  before a string can look like a character (for strings of 32 to 126 characters) and then
+  precedes the text.
+- **Size**: a log is mapped from disk, never loaded into memory. A log inside a zip is read in
+  full, up to 2 GiB per member and 4 GiB per archive (shared with heap dumps), and does not use
+  up the 256 MiB budget of the other members. `--max-file-size` still applies to a file scanned
+  directly and to the zip itself. The text is cut into parts of 64 MiB (`evtx-strings.txt`,
+  `evtx-strings-2.txt`, ...) and stops at 256 MiB with a warning;
+  `--no-limits` removes the limit, `--no-extract-archives` disables the extraction.
+- **Not covered**: as for heap dumps, a log inside a `tar` archive is parsed only within the tar
+  limits, and one inside a single `.gz` file is scanned as raw bytes.
 
 ### Exclude specific paths
 
