@@ -1254,6 +1254,9 @@ blobs, with the same `ResourceLimits` and `ScanControl` arguments; a dump past t
 object caps fails with `ExtractionLimitExceeded::HeapObjects`.
 `extraction::evtx::extract_evtx_file` and `extract_evtx` return the UTF-16LE strings
 of a Windows event log as `evtx-strings.txt`.
+`extraction::pcap::extract_pcap_file` and `extract_pcap` reassemble the TCP flows of a
+packet capture (`pcap-streams.txt`) and return its SNMP, LDAP, MQTT and clear-text login
+credentials (`pcap-credentials.txt`).
 The bytecode helper borrows input bytes and checks controls during parsing. Extraction is explicit and
 separate from scanning; findings refer to extracted content. The Python
 `expand_content()` adapter stages a separate copy and adds per-input budgets and
