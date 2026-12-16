@@ -603,7 +603,9 @@ and `extract_hprof` parse Java heap dumps (never executing them) into
 `ResourceLimits` and `ScanControl` arguments; a dump past the object caps fails
 with `ExtractionLimitExceeded::HeapObjects`. `extraction::evtx::extract_evtx_file`
 and `extract_evtx` return the UTF-16LE strings of a Windows event log as
-`evtx-strings.txt`. Extraction is explicit and
+`evtx-strings.txt`. `extraction::pcap::extract_pcap_file` and `extract_pcap` reassemble
+the TCP flows of a packet capture (`pcap-streams.txt`) and return its SNMP, LDAP, MQTT and
+clear-text login credentials (`pcap-credentials.txt`). Extraction is explicit and
 separate from scanning; findings refer to extracted content. The Python
 `expand_content()` adapter stages a separate copy and adds per-input budgets and
 cooperative controls. Choose a protected `temp_dir` parent on every platform.

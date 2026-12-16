@@ -1223,6 +1223,9 @@ blobs, with the same `ResourceLimits` and `ScanControl` arguments; a dump past t
 object caps fails with `ExtractionLimitExceeded::HeapObjects`.
 `extraction::evtx::extract_evtx_file` and `extract_evtx` return the UTF-16LE strings
 of a Windows event log as `evtx-strings.txt`.
+`extraction::pcap::extract_pcap_file` and `extract_pcap` reassemble the TCP flows of a
+packet capture (`pcap-streams.txt`) and return its SNMP, LDAP, MQTT and clear-text login
+credentials (`pcap-credentials.txt`).
 SQLite uses read-only/defensive connections, disables trusted schema expressions,
 bounds native SQLite allocations and checks controls through a VM progress hook.
 Lock waits remain bounded even when content-size limits are disabled.

@@ -16,9 +16,9 @@ use super::{
     limits::ResourceLimits,
 };
 
-/// A member that is a parsed binary format (heap dump, event log) is read up to this size even
-/// when it exceeds the aggregate budget, and those of one archive share the second limit. They
-/// spill to a temporary file.
+/// A member that is a parsed binary format (heap dump, event log, packet capture) is read up to
+/// this size even when it exceeds the aggregate budget, and those of one archive share the second
+/// limit. They spill to a temporary file.
 const MAX_PARSED_MEMBER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_PARSED_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 

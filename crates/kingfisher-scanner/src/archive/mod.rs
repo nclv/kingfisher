@@ -20,9 +20,22 @@ pub const HPROF_MAGIC: &[u8] = b"JAVA PROFILE 1.0.";
 /// First bytes of a Windows event log (evtx), which is parsed like a heap dump.
 pub const EVTX_MAGIC: &[u8] = b"ElfFile\0";
 
+/// True when `prefix` starts a packet capture: classic pcap (either byte order, microsecond or
+/// nanosecond timestamps) or pcapng.
+pub fn has_pcap_magic(prefix: &[u8]) -> bool {
+    const MAGICS: [[u8; 4]; 5] = [
+        [0xd4, 0xc3, 0xb2, 0xa1],
+        [0xa1, 0xb2, 0xc3, 0xd4],
+        [0x4d, 0x3c, 0xb2, 0xa1],
+        [0xa1, 0xb2, 0x3c, 0x4d],
+        [0x0a, 0x0d, 0x0d, 0x0a],
+    ];
+    MAGICS.iter().any(|magic| prefix.starts_with(magic))
+}
+
 /// True when `prefix` starts a binary format that is parsed rather than scanned as text.
 pub fn has_parsed_binary_magic(prefix: &[u8]) -> bool {
-    prefix.starts_with(HPROF_MAGIC) || prefix.starts_with(EVTX_MAGIC)
+    prefix.starts_with(HPROF_MAGIC) || prefix.starts_with(EVTX_MAGIC) || has_pcap_magic(prefix)
 }
 
 /// Storage passed from a scan extractor to the matcher.

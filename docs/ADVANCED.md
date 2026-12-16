@@ -1100,6 +1100,47 @@ bytes stay scanned as well.
 - **Not covered**: as for heap dumps, a log inside a `tar` archive is parsed only within the tar
   limits, and one inside a single `.gz` file is scanned as raw bytes.
 
+### Packet captures (pcap, pcapng)
+
+A file that starts like a classic pcap (either byte order, microsecond or nanosecond timestamps)
+or a pcapng is a packet capture, whatever its name (`.cap`, `.pcap`, `.pcapng`). A credential in a
+capture is rarely contiguous in the raw bytes: a TCP stream is cut by the TCP and IP headers and
+interleaved with other flows, a body may be gzip, and SNMP, LDAP and MQTT fields are binary with
+no keyword next to them. The extractor parses the capture (it never replays it) and writes two
+kinds of text, both scanned in addition to the raw bytes:
+
+- `pcap-streams.txt`: every TCP flow, each direction reassembled in order, as
+  `# tcp 10.0.0.5:40001 -> 10.0.0.20:80` followed by the stream. HTTP messages have their chunked
+  encoding removed and their gzip or deflate bodies expanded, so a header cut over two segments
+  and a secret inside a compressed body match the ordinary rules. Identical streams (a poll) are
+  written once, and TLS flows are skipped.
+- `pcap-credentials.txt`: the credentials of protocols that have no keyword of their own, as
+  `<protocol>.<field> = "<value>"  # <src> -> <dst>:<port> <detail>`: `snmp.community` (SNMPv1
+  and v2c on ports 161 and 162), `ldap.simple_bind.password` (an anonymous bind has none),
+  `mqtt.username` and `mqtt.password` (3.1.1 and 5), `ftp.password` and `pop3.password` (`USER`
+  and `PASS`), `imap.password` (`LOGIN`) and `smtp.password` (`AUTH PLAIN` and `AUTH LOGIN`).
+  A rule for the first of these needs the word `community` (the others contain `password`).
+
+Findings point at `<file>/pcap-streams.txt` and `<file>/pcap-credentials.txt`, or
+`<archive>!<member>!...` inside an archive.
+
+- **Read**: classic pcap and pcapng (any byte order, several interfaces), Ethernet (with VLAN
+  tags), Linux cooked (SLL and SLL2), raw IP and BSD loopback frames, IPv4 and IPv6 with
+  extension headers. Segments may arrive out of order, repeated, with a hole (marked by a line
+  break) or without their handshake. A truncated or damaged capture is read as far as it goes.
+- **Not read**: IP fragments, tunnels (GRE, VXLAN), 802.11, TLS decryption, and protocols other
+  than those above (the contiguous text of any protocol is still in the stream).
+- **Size**: the capture is mapped from disk. A capture inside a zip is read in full, up to 2 GiB
+  per member and 4 GiB per archive (shared with heap dumps and event logs). Each direction of a
+  flow keeps 1 MiB, all flows together 128 MiB, at most 100,000 flows; a segment is charged for
+  its bytes and its entry. A decoded HTTP body is cut so that all those of a stream together stay
+  within 16 MiB. The stream text is cut into parts of 64 MiB (`pcap-streams.txt`,
+  `pcap-streams-2.txt`, ...) and stops at 128 MiB with a warning; the credential lines have a
+  16 MiB budget and fail rather than return a partial list. `--no-limits` removes these limits,
+  `--no-extract-archives` disables the extraction. `--max-file-size` still applies to a file
+  scanned directly and to the zip itself.
+- **Not covered**: a capture inside a `tar` archive is parsed only within the tar limits, and one
+  inside a single `.gz` file is scanned as raw bytes.
 ### Exclude specific paths
 
 ```bash

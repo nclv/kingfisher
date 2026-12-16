@@ -17,7 +17,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use bstr::{BString, ByteSlice};
 use gix::{Repository as GixRepo, diff::tree::recorder::Change, object::tree::EntryKind};
 use kingfisher_scanner::archive::{
-    EVTX_MAGIC, ScanArchive, ScanArchiveData, ScanArchiveMember,
+    EVTX_MAGIC, ScanArchive, ScanArchiveData, ScanArchiveMember, has_pcap_magic,
     scan_tar::{scan_tar, scan_tar_bytes},
     scan_zip::scan_zip,
 };
@@ -25,7 +25,7 @@ use kingfisher_scanner::extraction::pdf::{
     extract_pdf_text_from_bytes_with_budget, extract_pdf_text_from_bytes_with_control,
     extract_pdf_text_from_bytes_with_limits, extract_pdf_text_with_limits, has_pdf_magic,
 };
-use kingfisher_scanner::extraction::{evtx, hprof};
+use kingfisher_scanner::extraction::{evtx, hprof, pcap};
 use rayon::{
     iter::plumbing::Folder,
     prelude::{ParallelIterator, *},
@@ -1333,6 +1333,7 @@ fn hprof_field_pattern() -> &'static regex::Regex {
 enum ParsedFormat {
     Hprof,
     Evtx,
+    Pcap,
 }
 
 impl ParsedFormat {
@@ -1342,6 +1343,8 @@ impl ParsedFormat {
             Some(Self::Hprof)
         } else if prefix.starts_with(EVTX_MAGIC) {
             Some(Self::Evtx)
+        } else if has_pcap_magic(prefix) {
+            Some(Self::Pcap)
         } else {
             None
         }
@@ -1351,6 +1354,7 @@ impl ParsedFormat {
         match self {
             Self::Hprof => "Heap dump",
             Self::Evtx => "Event log",
+            Self::Pcap => "Packet capture",
         }
     }
 }
@@ -1382,6 +1386,12 @@ fn parsed_entries(
         }
         (ParsedFormat::Evtx, ParsedSource::File(file)) => {
             evtx::extract_evtx_file(file, resources, &control)
+        }
+        (ParsedFormat::Pcap, ParsedSource::Bytes(bytes)) => {
+            pcap::extract_pcap(bytes, resources, &control)
+        }
+        (ParsedFormat::Pcap, ParsedSource::File(file)) => {
+            pcap::extract_pcap_file(file, resources, &control)
         }
     };
     let label = format.label();

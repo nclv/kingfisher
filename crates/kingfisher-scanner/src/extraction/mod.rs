@@ -1,6 +1,7 @@
 //! Offline content extraction. Bytecode is parsed, never executed.
 pub mod evtx;
 pub mod hprof;
+pub mod pcap;
 pub mod pdf;
 pub mod pyc;
 pub mod sqlite;

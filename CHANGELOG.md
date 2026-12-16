@@ -29,6 +29,16 @@ All notable changes to this project will be documented in this file.
   offset sees only the aligned part. Every run of UTF-16LE characters is scanned as a line of
   text, and the raw bytes stay scanned. Records are not decoded, so a value is not tied to its
   XML field name. A log inside a zip is read in full, up to 2 GiB, like a heap dump.
+- Packet captures (pcap and pcapng, recognised by their header, whatever the file is called) are
+  parsed for the credentials they carry. A credential is rarely contiguous in the raw bytes: a TCP
+  stream is cut by the TCP and IP headers and mixed with other flows, a body may be gzip, and
+  SNMP, LDAP and MQTT fields are binary with no keyword next to them. Every TCP flow is
+  reassembled and scanned as text (chunked, gzip and deflate HTTP bodies decoded, TLS flows
+  skipped), and the SNMP community, LDAP simple bind, MQTT, FTP, POP3, IMAP and SMTP logins are
+  scanned as `snmp.community = "value"` lines, which keyword rules match. Ethernet, Linux
+  cooked, raw IP and BSD loopback captures are read, with VLAN tags, IPv4 and IPv6. IP
+  fragments, tunnels and 802.11 are not. The raw bytes stay scanned, and a capture inside a zip is
+  read in full, up to 2 GiB.
 
 - `kingfisher scan confluence --include-versions` also scans the earlier versions of each
   page, blog post or comment (Confluence Cloud), so secrets removed from them are still found.
